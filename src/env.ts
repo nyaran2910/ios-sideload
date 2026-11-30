@@ -20,11 +20,11 @@ export function shortenHome(absPath: string): string {
   return absPath;
 }
 
-export function splitSemicolonList(raw?: string): string[] {
+export function splitPathList(raw?: string): string[] {
   if (!raw) return [];
   const seen = new Set<string>();
   const result: string[] = [];
-  for (const part of raw.split(";")) {
+  for (const part of raw.split(/[\r\n;]+/)) {
     const trimmed = part.trim();
     if (!trimmed) continue;
     const expanded = expandHome(trimmed);
@@ -34,6 +34,8 @@ export function splitSemicolonList(raw?: string): string[] {
   }
   return result;
 }
+
+export const splitSemicolonList = splitPathList;
 
 export interface ShimEnvironment {
   env: NodeJS.ProcessEnv;

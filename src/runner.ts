@@ -1,7 +1,12 @@
 import { appendFile, writeFile } from "node:fs/promises";
 import { basename, relative } from "node:path";
 import { createShimEnv, LOG_FILE_PATH, runCommand, runShellCommand } from "./env";
-import { evictStaleCachedProfiles, renewAppProvisioning } from "./provisioning";
+import {
+  evictStaleCachedProfiles,
+  type EvictedProfilesBackup,
+  formatXcodeBuildFailure,
+  renewAppProvisioning,
+} from "./provisioning";
 import type { DeviceInfo, ProjectPlan, ProjectRunState } from "./types";
 
 export interface RunOptions {
@@ -104,45 +109,52 @@ export async function executePlans({
 
       try {
         if (plan.action === "build-and-install") {
+          let profileBackup: EvictedProfilesBackup | undefined;
           if (plan.project.bundleId) {
-            await evictStaleCachedProfiles(plan.project.bundleId, teamId, 60 * 60 * 1000, (msg) => {
+            profileBackup = await evictStaleCachedProfiles(plan.project.bundleId, teamId, 60 * 60 * 1000, (msg) => {
               appendLog(msg);
               void appendFile(LOG_FILE_PATH, msg, "utf8").catch(() => {});
               emit({ phase: "provisioning" });
             });
           }
 
-          if (plan.needsXcodegen && !plan.project.customBuildCommand) {
-            emit({ phase: "xcodegen" });
-            const msg = ">>> [xcodegen] xcodegen generate\n";
-            appendLog(msg);
-            await appendFile(LOG_FILE_PATH, msg, "utf8").catch(() => {});
-            const genRes = await runCommand("xcodegen", ["generate"], {
-              cwd: plan.project.dir,
-              env: shim.env,
-              extraEnv,
-              signal,
-              logFile: LOG_FILE_PATH,
-              onOutput: (chunk) => {
-                appendLog(chunk);
-                emit({ phase: "xcodegen" });
-              },
-            });
-            if (genRes.code !== 0) {
-              throw new Error(`xcodegen failed (exit ${genRes.code})`);
+          try {
+            if (plan.needsXcodegen && !plan.project.customBuildCommand) {
+              emit({ phase: "xcodegen" });
+              const msg = ">>> [xcodegen] xcodegen generate\n";
+              appendLog(msg);
+              await appendFile(LOG_FILE_PATH, msg, "utf8").catch(() => {});
+              const genRes = await runCommand("xcodegen", ["generate"], {
+                cwd: plan.project.dir,
+                env: shim.env,
+                extraEnv,
+                signal,
+                logFile: LOG_FILE_PATH,
+                onOutput: (chunk) => {
+                  appendLog(chunk);
+                  emit({ phase: "xcodegen" });
+                },
+              });
+              if (genRes.code !== 0) {
+                throw new Error(`xcodegen failed (exit ${genRes.code})`);
+              }
             }
-          }
 
-          emit({ phase: "build" });
-          const buildRes = await runBuildStep(plan, device.udid, teamId, shim.env, extraEnv, signal, (chunk) => {
-            appendLog(chunk);
             emit({ phase: "build" });
-          });
-          if (buildRes.code !== 0) {
-            throw new Error(`Build failed (exit ${buildRes.code})`);
+            const buildRes = await runBuildStep(plan, device.udid, teamId, shim.env, extraEnv, signal, (chunk) => {
+              appendLog(chunk);
+              emit({ phase: "build" });
+            });
+            if (buildRes.code !== 0) {
+              throw new Error(formatXcodeBuildFailure(`Build failed (exit ${buildRes.code})`, buildRes.output));
+            }
+            didBuild = true;
+            didRenew = true;
+            await profileBackup?.cleanup();
+          } catch (buildError) {
+            await profileBackup?.restore();
+            throw buildError;
           }
-          didBuild = true;
-          didRenew = true;
         } else if (plan.action === "renew-and-install") {
           if (!plan.project.appPath || !plan.project.bundleId) {
             throw new Error(`Cannot renew provisioning for ${plan.project.name}: missing .app path or bundle ID`);
@@ -337,6 +349,30 @@ async function runBuildStep(
   );
 }
 
+function isTransientDeviceConnectionError(output: string): boolean {
+  return (
+    output.includes("CoreDeviceError error 4000") ||
+    output.includes("ControlChannelConnectionError") ||
+    output.includes("Connection reset by peer") ||
+    output.includes("Connection was invalidated")
+  );
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw new Error("Cancelled");
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Cancelled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function runInstallStep(
   plan: ProjectPlan,
   deviceUdid: string,
@@ -377,6 +413,23 @@ async function runInstallStep(
   }
 
   const appArg = relative(project.dir, project.appPath) || basename(project.appPath);
+  const firstAttempt = await runCommand("xcrun", ["devicectl", "device", "install", "app", "--device", deviceUdid, appArg], {
+    cwd: project.dir,
+    env,
+    extraEnv,
+    signal,
+    logFile: LOG_FILE_PATH,
+    onOutput,
+  });
+  if (firstAttempt.code === 0 || !isTransientDeviceConnectionError(firstAttempt.output)) {
+    return firstAttempt;
+  }
+
+  const retryMsg = ">>> [install] Transient CoreDevice connection error — retrying in 1.5s…\n";
+  onOutput(retryMsg);
+  await appendFile(LOG_FILE_PATH, retryMsg, "utf8").catch(() => {});
+  await sleepWithAbort(1500, signal);
+
   return runCommand("xcrun", ["devicectl", "device", "install", "app", "--device", deviceUdid, appArg], {
     cwd: project.dir,
     env,

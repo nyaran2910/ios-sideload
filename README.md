@@ -1,16 +1,10 @@
-# iOS Sideload (Raycast Extension)
+# iOS Sideload
 
-Confirm and sideload configured iOS apps with Makefile-style incremental build detection.
-
-## Features
-
-- **Confirmation Screen on Launch**: Opens a review view showing connected iOS device, Apple Team ID, and the planned action (`Install Only` vs `Build + Install`) for each configured project before running anything.
-- **Makefile-style Dependency Check**: Compares source file timestamps against the built `.app` bundle (and optionally `embedded.mobileprovision` expiration) so update-only runs skip unnecessary builds, while modified projects rebuild automatically.
-- **Local Config File + Raycast Settings**: Stores personal settings (`projectDirs`, `teamId`, `deviceId`) locally in `~/.config/raycast/ios-sideload.json`, with optional overrides in Raycast Extension Settings and per-project overrides via `Configure Project…` (`Cmd+Shift+E`).
+Sideload iOS apps from Raycast with automatic change detection and 7-day profile renewal.
 
 ## Configuration
 
-Create `~/.config/raycast/ios-sideload.json` (or run **Open Config File** `Cmd+Shift+C` inside the extension):
+Run **Configure iOS Sideload** (or press `⌘⇧,` inside **Renew iOS Sideloads**) to edit your project directories (one per line or via folder picker), Team ID, and fallback device UDID. Settings are saved to `~/.config/raycast/ios-sideload.json`:
 
 ```json
 {
@@ -23,11 +17,4 @@ Create `~/.config/raycast/ios-sideload.json` (or run **Open Config File** `Cmd+S
 }
 ```
 
-Any non-empty value set in **Raycast Settings → Extensions → iOS Sideload** overrides the corresponding field in `~/.config/raycast/ios-sideload.json`.
-
-## Development
-
-```bash
-npm install
-npm run dev
-```
+Mode, renewal threshold, and launch preferences can be configured in Raycast Extension Settings.

@@ -44,72 +44,73 @@ export function ProjectForm({ project, override, onSaved }: ProjectFormProps) {
     await clearProjectOverride(project.dir);
     onSaved();
     pop();
-    await showToast({ style: Toast.Style.Success, title: `Reset ${project.name} to Defaults` });
+    await showToast({ style: Toast.Style.Success, title: `Reset ${project.name}` });
   }
 
   return (
     <Form
-      navigationTitle={`Configure ${project.name}`}
+      navigationTitle={project.name}
       actions={
         <ActionPanel>
-          <Action.SubmitForm title="Save Project Settings" icon={Icon.Check} onSubmit={handleSubmit} />
-          <Action title="Reset to Auto-Detected Defaults" icon={Icon.RotateAntiClockwise} onAction={handleReset} />
+          <Action.SubmitForm title="Save" icon={Icon.Check} onSubmit={handleSubmit} />
+          <Action title="Reset to Defaults" icon={Icon.RotateAntiClockwise} onAction={handleReset} />
         </ActionPanel>
       }
     >
-      <Form.Description title="Directory" text={`${shortenHome(project.dir)} (${project.kind})`} />
+      <Form.Description title="Directory" text={shortenHome(project.dir)} />
       <Form.Checkbox
         id="enabled"
-        title="Include in Run"
-        label="Enable this project when running Renew iOS Sideloads"
+        title="Enabled"
+        label="Include in Run All"
         defaultValue={override?.enabled ?? project.enabled}
       />
       <Form.Dropdown
         id="mode"
-        title="Build / Update Mode"
+        title="Mode"
         defaultValue={override?.mode ?? project.modeOverride}
       >
-        <Form.Dropdown.Item value="inherit" title="Use Global Extension Setting" />
-        <Form.Dropdown.Item value="auto" title="Auto (Makefile: Build if changed, else Install)" />
-        <Form.Dropdown.Item value="install" title="Update Only (Install existing .app)" />
-        <Form.Dropdown.Item value="build" title="Force Rebuild & Install" />
+        <Form.Dropdown.Item value="inherit" title="Use Default" />
+        <Form.Dropdown.Item value="auto" title="Auto (Build if changed)" />
+        <Form.Dropdown.Item value="install" title="Update Only" />
+        <Form.Dropdown.Item value="build" title="Force Rebuild" />
       </Form.Dropdown>
       <Form.Separator />
       <Form.TextField
         id="name"
-        title="Display Name"
+        title="Name"
         placeholder={project.name}
         defaultValue={override?.name ?? ""}
       />
       <Form.TextField
         id="appPath"
-        title=".app Bundle Path"
-        placeholder={project.appPath ? shortenHome(project.appPath) : "Optional override path to .app"}
+        title=".app Path"
+        placeholder={project.appPath ? shortenHome(project.appPath) : "Optional .app path"}
         defaultValue={override?.appPath ?? ""}
       />
       <Form.TextField
         id="bundleId"
-        title="Bundle Identifier"
-        placeholder={project.bundleId ?? "Used for Launch After Install"}
+        title="Bundle ID"
+        placeholder={project.bundleId ?? "com.example.app"}
         defaultValue={override?.bundleId ?? ""}
       />
-      <Form.TextField
+      <Form.TextArea
         id="sourcePaths"
-        title="Watched Source Paths"
-        placeholder="Optional semicolon-separated relative paths (e.g. Sources; project.yml)"
+        title="Watched Paths"
+        placeholder={"Sources/\nProject.xcodeproj/"}
         defaultValue={override?.sourcePaths ?? ""}
+        info="One relative path per line."
       />
       <Form.Separator />
       <Form.TextField
         id="buildCommand"
-        title="Custom Build Command"
-        placeholder="Optional shell command (leave blank for auto-detected xcodebuild/tauri)"
+        title="Build Command"
+        placeholder="Optional custom command"
         defaultValue={override?.buildCommand ?? ""}
       />
       <Form.TextField
         id="installCommand"
-        title="Custom Install Command"
-        placeholder="Optional shell command (uses $DEVICE_ID, $TEAM_ID, $APP_PATH)"
+        title="Install Command"
+        placeholder="Optional custom command"
         defaultValue={override?.installCommand ?? ""}
       />
     </Form>

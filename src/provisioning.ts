@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { access, copyFile, mkdtemp, readdir, readFile, rm, unlink, writeFile, mkdir } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { LOG_FILE_PATH, runCommand } from "./env";
 import type { ProvisioningInfo } from "./types";
@@ -63,21 +63,29 @@ export async function parseMobileProvision(provisionPath: string): Promise<Parse
   }
 }
 
+export interface EvictedProfilesBackup {
+  restore: () => Promise<void>;
+  cleanup: () => Promise<void>;
+}
+
 /**
- * Remove cached Xcode provisioning profiles for `bundleId` when older than `maxAgeMs`
+ * Temporarily move cached Xcode provisioning profiles for `bundleId` when older than `maxAgeMs`
  * so `xcodebuild -allowProvisioningUpdates` requests a fresh 7-day profile from Apple.
+ * Call `restore()` if the subsequent build fails so valid cached profiles are not lost.
  */
 export async function evictStaleCachedProfiles(
   bundleId: string,
   teamId: string,
   maxAgeMs: number,
   onLog?: (msg: string) => void,
-): Promise<number> {
-  if (!bundleId || !(await fileExists(XCODE_PROFILES_DIR))) return 0;
+): Promise<EvictedProfilesBackup> {
+  const noop: EvictedProfilesBackup = { restore: async () => {}, cleanup: async () => {} };
+  if (!bundleId || !(await fileExists(XCODE_PROFILES_DIR))) return noop;
   const targetAppId = teamId ? `${teamId}.${bundleId}` : undefined;
   const entries = await readdir(XCODE_PROFILES_DIR).catch(() => []);
   const now = Date.now();
-  let removed = 0;
+  const moved: Array<{ original: string; backup: string }> = [];
+  let backupDir: string | undefined;
 
   for (const entry of entries) {
     if (!entry.endsWith(".mobileprovision")) continue;
@@ -92,12 +100,49 @@ export async function evictStaleCachedProfiles(
 
     const ageMs = parsed.creationDate !== undefined ? now - parsed.creationDate : Number.POSITIVE_INFINITY;
     if (ageMs >= maxAgeMs) {
-      await unlink(fullPath).catch(() => {});
-      removed += 1;
-      onLog?.(`>>> [provisioning] Evicted cached profile ${entry} (age ${Math.round(ageMs / 3600000)}h)\n`);
+      if (!backupDir) {
+        backupDir = await mkdtemp(join(tmpdir(), "ios-sideload-profile-backup-"));
+      }
+      const backupPath = join(backupDir, entry);
+      try {
+        await rename(fullPath, backupPath);
+        moved.push({ original: fullPath, backup: backupPath });
+        onLog?.(`>>> [provisioning] Evicted cached profile ${entry} (age ${Math.round(ageMs / 3600000)}h)\n`);
+      } catch {
+        // Ignore if file cannot be moved.
+      }
     }
   }
-  return removed;
+
+  return {
+    restore: async () => {
+      for (const item of moved) {
+        try {
+          if (!(await fileExists(item.original)) && (await fileExists(item.backup))) {
+            await rename(item.backup, item.original);
+            onLog?.(`>>> [provisioning] Restored cached profile ${basename(item.original)}\n`);
+          }
+        } catch {
+          // Best-effort restore.
+        }
+      }
+      if (backupDir) {
+        await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      }
+    },
+    cleanup: async () => {
+      if (backupDir) {
+        await rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      }
+    },
+  };
+}
+
+export function formatXcodeBuildFailure(baseMessage: string, output: string): string {
+  if (output.includes("No Accounts: Add a new account in Accounts settings")) {
+    return "Xcode Apple ID not signed in — open Xcode → Settings → Accounts and sign in";
+  }
+  return baseMessage;
 }
 
 async function resolveSigningIdentity(teamId: string): Promise<string> {
@@ -156,9 +201,10 @@ export async function renewAppProvisioning(options: {
 }): Promise<void> {
   const { appPath, bundleId, teamId, deviceUdid, env, signal, onOutput } = options;
 
-  await evictStaleCachedProfiles(bundleId, teamId, 60 * 60 * 1000, onOutput);
+  const backup = await evictStaleCachedProfiles(bundleId, teamId, 60 * 60 * 1000, onOutput);
 
   const tmpDir = await mkdtemp(join(tmpdir(), "ios-sideload-renew-"));
+  let succeeded = false;
   try {
     const stubSrcDir = join(tmpDir, "Stub");
     const stubProjDir = join(tmpDir, "Stub.xcodeproj");
@@ -235,7 +281,9 @@ export async function renewAppProvisioning(options: {
     );
 
     if (stubBuild.code !== 0) {
-      throw new Error(`Failed to refresh provisioning profile (exit ${stubBuild.code})`);
+      throw new Error(
+        formatXcodeBuildFailure(`Failed to refresh provisioning profile (exit ${stubBuild.code})`, stubBuild.output),
+      );
     }
 
     const freshProvision = join(symRoot, "Debug-iphoneos", "Stub.app", "embedded.mobileprovision");
@@ -286,7 +334,13 @@ export async function renewAppProvisioning(options: {
     if (signRes.code !== 0) {
       throw new Error(`codesign failed (exit ${signRes.code})`);
     }
+    succeeded = true;
   } finally {
+    if (succeeded) {
+      await backup.cleanup();
+    } else {
+      await backup.restore();
+    }
     await rm(tmpDir, { recursive: true, force: true });
   }
 }

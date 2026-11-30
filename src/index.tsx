@@ -13,8 +13,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CONFIG_FILE_PATH, ensureConfigFileExists, loadFileConfig, normalizeProjectDirsValue, type SideloadFileConfig } from "./config";
 import { resolveTargetDevice } from "./device";
-import { LOG_FILE_PATH, shortenHome, splitSemicolonList } from "./env";
+import { LOG_FILE_PATH, shortenHome, splitPathList } from "./env";
 import { ProjectForm } from "./ProjectForm";
+import { SettingsForm } from "./SettingsForm";
 import {
   detectProject,
   evaluateProjectPlan,
@@ -32,14 +33,14 @@ import type {
 } from "./types";
 
 const MODE_LABELS: Record<RunMode, string> = {
-  auto: "Auto (Makefile)",
+  auto: "Auto",
   install: "Update Only",
   build: "Force Rebuild",
 };
 
 const ACTION_BADGES: Record<PlannedAction, { text: string; color: Color; icon: Icon }> = {
   "build-and-install": { text: "Build + Install", color: Color.Orange, icon: Icon.Hammer },
-  "renew-and-install": { text: "Renew 7d + Install", color: Color.Blue, icon: Icon.ArrowClockwise },
+  "renew-and-install": { text: "Renew + Install", color: Color.Blue, icon: Icon.ArrowClockwise },
   "install-only": { text: "Install Only", color: Color.Green, icon: Icon.ArrowDownCircle },
   skip: { text: "Skipped", color: Color.SecondaryText, icon: Icon.CircleDisabled },
   blocked: { text: "Blocked", color: Color.Red, icon: Icon.ExclamationMark },
@@ -79,7 +80,7 @@ function nextMode(current: RunMode | "inherit"): RunMode | "inherit" {
 }
 
 export default function Command() {
-  const [settings] = useState<ExtensionSettings>(() => getPreferenceValues<ExtensionSettings>());
+  const [settings, setSettings] = useState<ExtensionSettings>(() => getPreferenceValues<ExtensionSettings>());
   const [fileConfig, setFileConfig] = useState<SideloadFileConfig>({});
   const [sessionMode, setSessionMode] = useState<RunMode | "settings">("settings");
   const [loading, setLoading] = useState(true);
@@ -94,45 +95,47 @@ export default function Command() {
   const runAbortRef = useRef<AbortController | null>(null);
 
   const buildEffectiveSettings = useCallback(
-    (loadedFileConfig: SideloadFileConfig): ExtensionSettings => {
+    (prefSettings: ExtensionSettings, loadedFileConfig: SideloadFileConfig): ExtensionSettings => {
       const normalized: ExtensionSettings = {
-        projectDirs: settings.projectDirs?.trim() || normalizeProjectDirsValue(loadedFileConfig.projectDirs),
-        defaultMode: settings.defaultMode ?? loadedFileConfig.defaultMode ?? "auto",
-        teamId: settings.teamId?.trim() || loadedFileConfig.teamId?.trim() || "",
-        deviceId: settings.deviceId?.trim() || loadedFileConfig.deviceId?.trim() || "",
-        profileExpiryHours: settings.profileExpiryHours ?? loadedFileConfig.profileExpiryHours ?? "24",
+        projectDirs: prefSettings.projectDirs?.trim() || normalizeProjectDirsValue(loadedFileConfig.projectDirs),
+        defaultMode: prefSettings.defaultMode ?? loadedFileConfig.defaultMode ?? "auto",
+        teamId: prefSettings.teamId?.trim() || loadedFileConfig.teamId?.trim() || "",
+        deviceId: prefSettings.deviceId?.trim() || loadedFileConfig.deviceId?.trim() || "",
+        profileExpiryHours: prefSettings.profileExpiryHours ?? loadedFileConfig.profileExpiryHours ?? "24",
         alwaysRenewProvisioning: Boolean(
-          settings.alwaysRenewProvisioning ?? loadedFileConfig.alwaysRenewProvisioning ?? true,
+          prefSettings.alwaysRenewProvisioning ?? loadedFileConfig.alwaysRenewProvisioning ?? true,
         ),
-        launchAfterInstall: Boolean(settings.launchAfterInstall ?? loadedFileConfig.launchAfterInstall ?? false),
+        launchAfterInstall: Boolean(prefSettings.launchAfterInstall ?? loadedFileConfig.launchAfterInstall ?? false),
       };
       if (sessionMode === "settings") return normalized;
       return { ...normalized, defaultMode: sessionMode };
     },
-    [settings, sessionMode],
+    [sessionMode],
   );
 
   const effectiveSettings = useMemo<ExtensionSettings>(
-    () => buildEffectiveSettings(fileConfig),
-    [buildEffectiveSettings, fileConfig],
+    () => buildEffectiveSettings(settings, fileConfig),
+    [buildEffectiveSettings, fileConfig, settings],
   );
 
   const reload = useCallback(async () => {
     setLoading(true);
     try {
+      const prefSettings = getPreferenceValues<ExtensionSettings>();
       const loadedFileConfig = await loadFileConfig();
-      const resolvedSettings = buildEffectiveSettings(loadedFileConfig);
+      const resolvedSettings = buildEffectiveSettings(prefSettings, loadedFileConfig);
       const [loadedOverrides, resolvedDevice] = await Promise.all([
         loadProjectOverrides(),
         resolveTargetDevice(resolvedSettings.deviceId ?? ""),
       ]);
-      const dirs = splitSemicolonList(resolvedSettings.projectDirs);
+      const dirs = splitPathList(resolvedSettings.projectDirs);
       const detected = await Promise.all(
         dirs.map((dir) => detectProject(dir, loadedOverrides[dir])),
       );
       const evaluated = await Promise.all(
         detected.map((project) => evaluateProjectPlan(project, resolvedSettings, resolvedDevice.udid)),
       );
+      setSettings(prefSettings);
       setFileConfig(loadedFileConfig);
       setOverrides(loadedOverrides);
       setDevice(resolvedDevice);
@@ -326,42 +329,50 @@ export default function Command() {
 
   const summaryMarkdown = useMemo(() => {
     const lines: string[] = [];
-    lines.push(running ? "## Running Sideload" : hasFinishedRun ? "## Sideload Summary" : "## Confirm iOS Sideload");
+    lines.push(running ? "## Running" : hasFinishedRun ? "## Summary" : "## Sideload Plan");
     lines.push("");
-    lines.push(`- **Device:** ${device ? `${device.name} (\`${device.udid}\`)` : "Detecting…"}`);
-    if (device) {
-      lines.push(
-        `- **Connection:** ${device.connected ? `Connected (${device.transport ?? "paired"})` : "Not currently detected (will use UDID directly)"}`,
-      );
-    }
-    lines.push(`- **Team ID:** ${effectiveSettings.teamId ? `\`${effectiveSettings.teamId}\`` : "_Not configured_"}`);
+    lines.push(
+      `- **Device:** ${device ? `${device.name}${device.connected ? "" : " (Offline)"}` : "Detecting…"}`,
+    );
     lines.push(`- **Mode:** ${MODE_LABELS[effectiveSettings.defaultMode]}`);
-    lines.push(`- **Config File:** \`${shortenHome(CONFIG_FILE_PATH)}\``);
+    if (!effectiveSettings.teamId) {
+      lines.push("- **Team ID:** Not configured");
+    }
     lines.push("");
-    lines.push("### Plan");
-    lines.push("");
+    if (plans.length === 0) {
+      lines.push("No project directories configured yet. Press `⌘⇧,` to add project folders.");
+      return lines.join("\n");
+    }
     lines.push("| App | Action | Reason |");
     lines.push("| --- | --- | --- |");
     for (const plan of plans) {
       const state = runStates[plan.project.id];
       const badge = state
         ? state.status === "success"
-          ? `Done (${state.didBuild ? "Built + Installed" : state.didRenew ? "Renewed 7d + Installed" : "Installed"})`
+          ? state.didBuild
+            ? "Built + Installed"
+            : state.didRenew
+              ? "Renewed + Installed"
+              : "Installed"
           : state.status === "failed"
             ? `Failed: ${state.error ?? "error"}`
             : state.status === "running"
-              ? `Running (${state.phase ?? "step"})…`
+              ? `${state.phase ?? "working"}…`
               : state.status
         : ACTION_BADGES[plan.action].text;
       lines.push(`| ${plan.project.name} | ${badge} | ${plan.reason} |`);
     }
-    lines.push("");
-    lines.push(`Press **Enter** to ${running ? "wait for completion" : "start sideload"}.`);
     return lines.join("\n");
   }, [device, effectiveSettings.defaultMode, effectiveSettings.teamId, hasFinishedRun, plans, runStates, running]);
 
   const sharedActions = (
     <>
+      <Action.Push
+        title="Configure Projects & Paths…"
+        icon={Icon.Folder}
+        shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
+        target={<SettingsForm onSaved={() => setRefreshTick((v) => v + 1)} />}
+      />
       <Action
         title="Re-Check Projects & Device"
         icon={Icon.ArrowClockwise}
@@ -403,10 +414,10 @@ export default function Command() {
           value={sessionMode}
           onChange={(val) => setSessionMode(val as RunMode | "settings")}
         >
-          <List.Dropdown.Item title={`From Settings (${MODE_LABELS[settings.defaultMode]})`} value="settings" />
-          <List.Dropdown.Item title="Auto (Makefile: Build if changed)" value="auto" />
-          <List.Dropdown.Item title="Update Only (Install existing .app)" value="install" />
-          <List.Dropdown.Item title="Force Rebuild & Install" value="build" />
+            <List.Dropdown.Item title={`Default (${MODE_LABELS[settings.defaultMode ?? fileConfig.defaultMode ?? "auto"]})`} value="settings" />
+          <List.Dropdown.Item title="Auto (Build if changed)" value="auto" />
+          <List.Dropdown.Item title="Update Only" value="install" />
+          <List.Dropdown.Item title="Force Rebuild" value="build" />
         </List.Dropdown>
       }
     >
@@ -423,7 +434,15 @@ export default function Command() {
           actions={
             <ActionPanel>
               {!running ? (
-                <Action title="Run Sideload" icon={Icon.Play} onAction={() => startRun(plans)} />
+                plans.length === 0 ? (
+                  <Action.Push
+                    title="Configure Projects & Paths…"
+                    icon={Icon.Folder}
+                    target={<SettingsForm onSaved={() => setRefreshTick((v) => v + 1)} />}
+                  />
+                ) : (
+                  <Action title="Run Sideload" icon={Icon.Play} onAction={() => startRun(plans)} />
+                )
               ) : (
                 <Action title="Cancel Run" icon={Icon.Stop} style={Action.Style.Destructive} onAction={cancelRun} />
               )}
@@ -448,7 +467,7 @@ export default function Command() {
             } else if (runState.status === "success") {
               itemIcon = { source: Icon.CheckCircle, tintColor: Color.Green };
               statusTag = {
-                value: `${runState.didBuild ? "Built + Installed" : runState.didRenew ? "Renewed 7d + Installed" : "Installed"} ${formatDuration(runState.durationMs)}`.trim(),
+                value: `${runState.didBuild ? "Built + Installed" : runState.didRenew ? "Renewed + Installed" : "Installed"} ${formatDuration(runState.durationMs)}`.trim(),
                 color: Color.Green,
               };
             } else if (runState.status === "failed") {
@@ -494,11 +513,7 @@ export default function Command() {
               detailLines.push(`> **Error:** ${runState.error}`);
             }
           } else {
-            detailLines.push(`- **Project Dir:** \`${shortenHome(plan.project.dir)}\``);
-            detailLines.push(`- **Type:** ${plan.project.kind}`);
-            detailLines.push(
-              `- **App Bundle:** ${plan.project.appPath ? `\`${shortenHome(plan.project.appPath)}\`` : "Not configured"}`,
-            );
+            detailLines.push(`- **Path:** \`${shortenHome(plan.project.dir)}\``);
             detailLines.push(`- **Last Built:** ${formatDateTime(plan.appBuiltAt)}`);
             detailLines.push(
               `- **Latest Source:** ${formatDateTime(plan.latestSourceAt)}${plan.latestSourceFile ? ` (\`${plan.latestSourceFile}\`)` : ""}`,
@@ -507,20 +522,6 @@ export default function Command() {
               detailLines.push(
                 `- **Provisioning:** ${formatExpiry(plan.provisioning.hoursRemaining)} (expires ${formatDateTime(plan.provisioning.expirationDate)})`,
               );
-            }
-            detailLines.push("");
-            detailLines.push("**Commands:**");
-            if (plan.action === "build-and-install") {
-              if (plan.needsXcodegen) detailLines.push("1. `xcodegen generate`");
-              detailLines.push(`${plan.needsXcodegen ? "2" : "1"}. \`${plan.buildCommandLabel}\``);
-              detailLines.push(`${plan.needsXcodegen ? "3" : "2"}. \`${plan.installCommandLabel}\``);
-            } else if (plan.action === "renew-and-install") {
-              detailLines.push("1. Refresh 7d provisioning profile & re-sign `.app`");
-              detailLines.push(`2. \`${plan.installCommandLabel}\``);
-            } else if (plan.action === "install-only") {
-              detailLines.push(`1. \`${plan.installCommandLabel}\``);
-            } else {
-              detailLines.push("_No commands will run._");
             }
           }
 
