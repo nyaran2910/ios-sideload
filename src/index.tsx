@@ -9,19 +9,22 @@ import {
   openExtensionPreferences,
   showToast,
   Toast,
+  useNavigation,
 } from "@raycast/api";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CONFIG_FILE_PATH, ensureConfigFileExists, loadFileConfig, normalizeProjectDirsValue, type SideloadFileConfig } from "./config";
 import { resolveTargetDevice } from "./device";
 import { LOG_FILE_PATH, shortenHome, splitPathList } from "./env";
 import { ProjectForm } from "./ProjectForm";
-import { SettingsForm } from "./SettingsForm";
 import {
   detectProject,
   evaluateProjectPlan,
 } from "./projects";
-import { loadProjectOverrides, saveProjectOverride } from "./storage";
 import { executePlans } from "./runner";
+import { SettingsForm } from "./SettingsForm";
+import { loadProjectOverrides, saveProjectOverride } from "./storage";
+import { XcodeLoginView } from "./XcodeLoginView";
+import { checkXcodeAccountStatus, openXcodeAccountsSettings, type XcodeAccountStatus } from "./xcodeAccount";
 import type {
   DeviceInfo,
   ExtensionSettings,
@@ -80,11 +83,13 @@ function nextMode(current: RunMode | "inherit"): RunMode | "inherit" {
 }
 
 export default function Command() {
+  const { push } = useNavigation();
   const [settings, setSettings] = useState<ExtensionSettings>(() => getPreferenceValues<ExtensionSettings>());
   const [fileConfig, setFileConfig] = useState<SideloadFileConfig>({});
   const [sessionMode, setSessionMode] = useState<RunMode | "settings">("settings");
   const [loading, setLoading] = useState(true);
   const [device, setDevice] = useState<DeviceInfo>();
+  const [xcodeAccount, setXcodeAccount] = useState<XcodeAccountStatus>({ signedIn: true });
   const [overrides, setOverrides] = useState<Record<string, ProjectOverride>>({});
   const [plans, setPlans] = useState<ProjectPlan[]>([]);
   const [running, setRunning] = useState(false);
@@ -124,9 +129,10 @@ export default function Command() {
       const prefSettings = getPreferenceValues<ExtensionSettings>();
       const loadedFileConfig = await loadFileConfig();
       const resolvedSettings = buildEffectiveSettings(prefSettings, loadedFileConfig);
-      const [loadedOverrides, resolvedDevice] = await Promise.all([
+      const [loadedOverrides, resolvedDevice, accountStatus] = await Promise.all([
         loadProjectOverrides(),
         resolveTargetDevice(resolvedSettings.deviceId ?? ""),
+        checkXcodeAccountStatus(),
       ]);
       const dirs = splitPathList(resolvedSettings.projectDirs);
       const detected = await Promise.all(
@@ -139,6 +145,7 @@ export default function Command() {
       setFileConfig(loadedFileConfig);
       setOverrides(loadedOverrides);
       setDevice(resolvedDevice);
+      setXcodeAccount(accountStatus);
       setPlans(evaluated);
     } finally {
       setLoading(false);
@@ -171,6 +178,14 @@ export default function Command() {
     return { build, renew, install, skip, blocked };
   }, [plans]);
 
+  const promptXcodeLogin = useCallback(
+    async (reason?: string) => {
+      void openXcodeAccountsSettings();
+      push(<XcodeLoginView reason={reason} onSignedIn={() => setRefreshTick((v) => v + 1)} />);
+    },
+    [push],
+  );
+
   const startRun = useCallback(
     async (targetPlans: ProjectPlan[]) => {
       if (running || !device) return;
@@ -184,6 +199,18 @@ export default function Command() {
           message: "Enable at least one valid project or resolve blocked projects.",
         });
         return;
+      }
+
+      const needsXcodeAccount = runnable.some(
+        (p) => p.action === "build-and-install" || p.action === "renew-and-install",
+      );
+      if (needsXcodeAccount) {
+        const currentAccount = await checkXcodeAccountStatus();
+        setXcodeAccount(currentAccount);
+        if (!currentAccount.signedIn) {
+          await promptXcodeLogin(currentAccount.reason);
+          return;
+        }
       }
 
       const controller = new AbortController();
@@ -229,6 +256,11 @@ export default function Command() {
         toast.style = Toast.Style.Failure;
         toast.title = "Sideload Cancelled";
         toast.message = `${summary.succeeded} succeeded before cancellation`;
+      } else if (summary.authRequired) {
+        toast.style = Toast.Style.Failure;
+        toast.title = "Xcode Sign-In Required";
+        toast.message = "Sign in under Xcode → Settings → Accounts";
+        await promptXcodeLogin("Xcode Apple ID session is missing or expired.");
       } else if (summary.failed > 0) {
         toast.style = Toast.Style.Failure;
         toast.title = `Sideload Finished (${summary.failed} Failed)`;
@@ -241,7 +273,7 @@ export default function Command() {
 
       await reload();
     },
-    [device, effectiveSettings.launchAfterInstall, effectiveSettings.teamId, reload, running],
+    [device, effectiveSettings.launchAfterInstall, effectiveSettings.teamId, promptXcodeLogin, reload, running],
   );
 
   const runSingleProject = useCallback(
@@ -338,6 +370,9 @@ export default function Command() {
     if (!effectiveSettings.teamId) {
       lines.push("- **Team ID:** Not configured");
     }
+    if (!xcodeAccount.signedIn) {
+      lines.push("- **Xcode Account:** Not signed in (`Xcode → Settings → Accounts`)");
+    }
     lines.push("");
     if (plans.length === 0) {
       lines.push("No project directories configured yet. Press `⌘⇧,` to add project folders.");
@@ -363,10 +398,15 @@ export default function Command() {
       lines.push(`| ${plan.project.name} | ${badge} | ${plan.reason} |`);
     }
     return lines.join("\n");
-  }, [device, effectiveSettings.defaultMode, effectiveSettings.teamId, hasFinishedRun, plans, runStates, running]);
+  }, [device, effectiveSettings.defaultMode, effectiveSettings.teamId, hasFinishedRun, plans, runStates, running, xcodeAccount.signedIn]);
 
   const sharedActions = (
     <>
+      <Action
+        title="Open Xcode Accounts Settings"
+        icon={Icon.PersonCircle}
+        onAction={() => promptXcodeLogin(xcodeAccount.reason)}
+      />
       <Action.Push
         title="Configure Projects & Paths…"
         icon={Icon.Folder}
@@ -422,6 +462,35 @@ export default function Command() {
       }
     >
       <List.Section title="Confirmation">
+        {!xcodeAccount.signedIn && (
+          <List.Item
+            id="xcode-login-required"
+            title="Sign In to Xcode Required"
+            subtitle="Open Xcode → Settings → Accounts"
+            icon={{ source: Icon.ExclamationMark, tintColor: Color.Red }}
+            detail={
+              <List.Item.Detail
+                markdown={[
+                  "## Xcode Apple ID Sign-In Required",
+                  "",
+                  xcodeAccount.reason || "No Apple ID signed in under Xcode → Settings → Accounts.",
+                  "",
+                  "Press **Enter** to open Xcode Accounts Settings.",
+                ].join("\n")}
+              />
+            }
+            actions={
+              <ActionPanel>
+                <Action
+                  title="Open Xcode Accounts Settings"
+                  icon={Icon.PersonCircle}
+                  onAction={() => promptXcodeLogin(xcodeAccount.reason)}
+                />
+                {sharedActions}
+              </ActionPanel>
+            }
+          />
+        )}
         <List.Item
           id="confirm-run"
           title={running ? "Sideload Running…" : hasFinishedRun ? "Run Sideload Again" : "Confirm & Run Sideload"}

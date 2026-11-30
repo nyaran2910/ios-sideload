@@ -8,6 +8,7 @@ import {
   renewAppProvisioning,
 } from "./provisioning";
 import type { DeviceInfo, ProjectPlan, ProjectRunState } from "./types";
+import { isXcodeAuthError } from "./xcodeAccount";
 
 export interface RunOptions {
   plans: ProjectPlan[];
@@ -24,6 +25,7 @@ export interface RunSummary {
   failed: number;
   skipped: number;
   cancelled: boolean;
+  authRequired: boolean;
 }
 
 export async function executePlans({
@@ -48,6 +50,7 @@ export async function executePlans({
   let failed = 0;
   let skipped = 0;
   let cancelled = false;
+  let authRequired = false;
 
   try {
     for (const plan of plans) {
@@ -237,6 +240,10 @@ export async function executePlans({
           break;
         }
         failed += 1;
+        const message = error instanceof Error ? error.message : String(error);
+        if (isXcodeAuthError(message) || isXcodeAuthError(log)) {
+          authRequired = true;
+        }
         onUpdate(id, {
           status: "failed",
           startedAt,
@@ -246,7 +253,7 @@ export async function executePlans({
           didRenew,
           didInstall,
           log,
-          error: error instanceof Error ? error.message : String(error),
+          error: message,
         });
       }
     }
@@ -260,6 +267,7 @@ export async function executePlans({
     failed,
     skipped,
     cancelled,
+    authRequired,
   };
 }
 

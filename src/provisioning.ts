@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { LOG_FILE_PATH, runCommand } from "./env";
 import type { ProvisioningInfo } from "./types";
+import { isXcodeAuthError } from "./xcodeAccount";
 
 const execFileAsync = promisify(execFile);
 
@@ -139,7 +140,7 @@ export async function evictStaleCachedProfiles(
 }
 
 export function formatXcodeBuildFailure(baseMessage: string, output: string): string {
-  if (output.includes("No Accounts: Add a new account in Accounts settings")) {
+  if (isXcodeAuthError(output)) {
     return "Xcode Apple ID not signed in — open Xcode → Settings → Accounts and sign in";
   }
   return baseMessage;
