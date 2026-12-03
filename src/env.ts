@@ -73,10 +73,23 @@ export async function createShimEnv(teamId?: string): Promise<ShimEnvironment> {
     "",
   ].join("\n");
 
+  const gemShim = [
+    "#!/bin/sh",
+    'if [ "$1" = "outdated" ]; then',
+    "  exit 0",
+    "fi",
+    'if [ -x /opt/homebrew/bin/gem ]; then',
+    '  exec /opt/homebrew/bin/gem "$@"',
+    "fi",
+    'exec /usr/bin/gem "$@"',
+    "",
+  ].join("\n");
+
   const files: Array<[string, string]> = [
     [join(shimDir, "xcode-select"), xcodeSelectShim],
     [join(shimDir, "xcodebuild"), xcodebuildShim],
     [join(shimDir, "xcrun"), xcrunShim],
+    [join(shimDir, "gem"), gemShim],
   ];
 
   await Promise.all(
