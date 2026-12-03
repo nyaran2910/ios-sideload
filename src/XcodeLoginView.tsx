@@ -1,15 +1,13 @@
 import { Action, ActionPanel, Detail, Icon, showToast, Toast, useNavigation } from "@raycast/api";
-import { useState } from "react";
-import { checkXcodeAccountStatus, openXcodeAccountsSettings } from "./xcodeAccount";
+import { openXcodeAccountsSettings } from "./xcodeAccount";
 
 interface XcodeLoginViewProps {
   reason?: string;
-  onSignedIn: () => void;
+  onRetry: () => void;
 }
 
-export function XcodeLoginView({ reason, onSignedIn }: XcodeLoginViewProps) {
+export function XcodeLoginView({ reason, onRetry }: XcodeLoginViewProps) {
   const { pop } = useNavigation();
-  const [checking, setChecking] = useState(false);
 
   async function handleOpenAccounts() {
     const opened = await openXcodeAccountsSettings();
@@ -20,30 +18,15 @@ export function XcodeLoginView({ reason, onSignedIn }: XcodeLoginViewProps) {
     });
   }
 
-  async function handleVerify() {
-    setChecking(true);
-    try {
-      const status = await checkXcodeAccountStatus();
-      if (status.signedIn) {
-        onSignedIn();
-        pop();
-        await showToast({ style: Toast.Style.Success, title: "Xcode Account Detected" });
-      } else {
-        await showToast({
-          style: Toast.Style.Failure,
-          title: "Still Not Signed In",
-          message: "Sign in under Xcode → Settings → Accounts, then retry.",
-        });
-      }
-    } finally {
-      setChecking(false);
-    }
+  function handleRetry() {
+    pop();
+    onRetry();
   }
 
   const markdown = [
     "# Xcode Apple ID Sign-In Required",
     "",
-    reason || "Xcode has no active Apple ID session for refreshing 7-day provisioning profiles.",
+    reason || "Xcode reported no active Apple ID session for refreshing 7-day provisioning profiles.",
     "",
     "### Steps",
     "1. In **Xcode**, open **Settings → Accounts** (`⌘,`)",
@@ -53,12 +36,11 @@ export function XcodeLoginView({ reason, onSignedIn }: XcodeLoginViewProps) {
 
   return (
     <Detail
-      isLoading={checking}
       navigationTitle="Xcode Account Sign-In"
       markdown={markdown}
       actions={
         <ActionPanel>
-          <Action title="I've Signed In — Retry" icon={Icon.ArrowClockwise} onAction={handleVerify} />
+          <Action title="I've Signed In — Retry" icon={Icon.ArrowClockwise} onAction={handleRetry} />
           <Action title="Open Xcode Accounts Settings" icon={Icon.PersonCircle} onAction={handleOpenAccounts} />
           <Action title="Close" icon={Icon.XMarkCircle} onAction={pop} />
         </ActionPanel>

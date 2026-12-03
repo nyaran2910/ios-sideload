@@ -3,39 +3,6 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export interface XcodeAccountStatus {
-  signedIn: boolean;
-  reason?: string;
-}
-
-/**
- * Inspect Xcode's persisted Apple ID account list via `defaults`.
- * Returns `signedIn: false` when no Apple ID is configured in Xcode Settings -> Accounts.
- */
-export async function checkXcodeAccountStatus(): Promise<XcodeAccountStatus> {
-  try {
-    const { stdout } = await execFileAsync("defaults", [
-      "read",
-      "com.apple.dt.Xcode",
-      "DVTDeveloperAccountManagerAppleIDLists",
-    ]);
-    const prodMatch = stdout.match(/"IDE\.Identifiers\.Prod"\s*=\s*\(([\s\S]*?)\);/);
-    const prodEntries = prodMatch?.[1]?.trim() ?? "";
-    if (!prodEntries) {
-      return {
-        signedIn: false,
-        reason: "No Apple ID signed in under Xcode → Settings → Accounts.",
-      };
-    }
-    return { signedIn: true };
-  } catch {
-    return {
-      signedIn: false,
-      reason: "No Apple ID configured under Xcode → Settings → Accounts.",
-    };
-  }
-}
-
 export function isXcodeAuthError(text: string): boolean {
   return (
     text.includes("No Accounts: Add a new account in Accounts settings") ||
