@@ -122,6 +122,27 @@ export async function executePlans({
           }
 
           try {
+            if (plan.project.needsTauriIosInit && !plan.project.customBuildCommand) {
+              emit({ phase: "xcodegen" });
+              const msg = ">>> [tauri-ios] pnpm tauri ios init --ci\n";
+              appendLog(msg);
+              await appendFile(LOG_FILE_PATH, msg, "utf8").catch(() => {});
+              const initRes = await runCommand("pnpm", ["tauri", "ios", "init", "--ci"], {
+                cwd: plan.project.dir,
+                env: shim.env,
+                extraEnv,
+                signal,
+                logFile: LOG_FILE_PATH,
+                onOutput: (chunk) => {
+                  appendLog(chunk);
+                  emit({ phase: "xcodegen" });
+                },
+              });
+              if (initRes.code !== 0) {
+                throw new Error(`pnpm tauri ios init failed (exit ${initRes.code})`);
+              }
+            }
+
             if (plan.needsXcodegen && !plan.project.customBuildCommand) {
               emit({ phase: "xcodegen" });
               const msg = ">>> [xcodegen] xcodegen generate\n";

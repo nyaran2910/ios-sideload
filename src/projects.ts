@@ -159,10 +159,20 @@ export async function detectProject(
   // 1. Tauri iOS project
   const tauriConfPath = join(dir, "src-tauri", "tauri.conf.json");
   const appleDir = join(dir, "src-tauri", "gen", "apple");
-  if ((await exists(tauriConfPath)) && (await exists(appleDir))) {
+  const hasTauriConf = await exists(tauriConfPath);
+  const hasAppleDir = hasTauriConf ? await exists(appleDir) : false;
+  let isTauriMobile = hasAppleDir;
+  if (hasTauriConf && !hasAppleDir) {
+    const [libRs, cargoToml] = await Promise.all([
+      readFile(join(dir, "src-tauri", "src", "lib.rs"), "utf8").catch(() => ""),
+      readFile(join(dir, "src-tauri", "Cargo.toml"), "utf8").catch(() => ""),
+    ]);
+    isTauriMobile = libRs.includes("mobile_entry_point") || cargoToml.includes("staticlib");
+  }
+  if (hasTauriConf && isTauriMobile) {
     const tauriConfRaw = await readFile(tauriConfPath, "utf8").catch(() => "{}");
     const tauriConf = JSON.parse(tauriConfRaw) as { productName?: string; identifier?: string };
-    const appleYml = await readFile(join(appleDir, "project.yml"), "utf8").catch(() => "");
+    const appleYml = hasAppleDir ? await readFile(join(appleDir, "project.yml"), "utf8").catch(() => "") : "";
     const yml = parseProjectYml(appleYml);
     const defaultName = yml.productName ?? tauriConf.productName ?? basename(dir);
     const detectedAppPath = await findBuiltTauriApp(dir, defaultName);
@@ -196,6 +206,7 @@ export async function detectProject(
       bundleId: override?.bundleId?.trim() || tauriConf.identifier,
       sourceRoots: base.customSourcePaths ? resolveCustomSourceRoots(dir, base.customSourcePaths) : tauriSources,
       excludeDirs: ["node_modules", "target", "dist", ".git", "build", ".tauri", "Externals"],
+      needsTauriIosInit: !hasAppleDir,
     };
   }
 

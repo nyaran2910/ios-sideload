@@ -45,6 +45,7 @@ export interface DetectedProject {
   customBuildCommand?: string;
   customInstallCommand?: string;
   customSourcePaths?: string;
+  needsTauriIosInit?: boolean;
 }
 
 export interface ProvisioningInfo {
