@@ -209,9 +209,10 @@ export async function renewAppProvisioning(options: {
   try {
     const stubSrcDir = join(tmpDir, "Stub");
     const stubProjDir = join(tmpDir, "Stub.xcodeproj");
+    const stubSchemesDir = join(stubProjDir, "xcshareddata", "xcschemes");
     const symRoot = join(tmpDir, "sym");
     await mkdir(stubSrcDir, { recursive: true });
-    await mkdir(stubProjDir, { recursive: true });
+    await mkdir(stubSchemesDir, { recursive: true });
 
     await writeFile(join(stubSrcDir, "main.c"), "int main(void){return 0;}\n", "utf8");
     await writeFile(
@@ -254,13 +255,36 @@ export async function renewAppProvisioning(options: {
     ].join("\n");
     await writeFile(join(stubProjDir, "project.pbxproj"), pbxproj, "utf8");
 
+    // A scheme is required: without one, xcodebuild ignores -destination, so the
+    // connected device is never seen and profile generation fails with
+    // "Your team has no devices from which to generate a provisioning profile".
+    const stubScheme = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<Scheme LastUpgradeVersion = "1500" version = "1.7">',
+      '   <BuildAction parallelizeBuildables = "YES" buildImplicitDependencies = "YES">',
+      "      <BuildActionEntries>",
+      '         <BuildActionEntry buildForTesting = "YES" buildForRunning = "YES" buildForProfiling = "YES" buildForArchiving = "YES" buildForAnalyzing = "YES">',
+      '            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "1007" BuildableName = "Stub.app" BlueprintName = "Stub" ReferencedContainer = "container:Stub.xcodeproj">',
+      "            </BuildableReference>",
+      "         </BuildActionEntry>",
+      "      </BuildActionEntries>",
+      "   </BuildAction>",
+      '   <LaunchAction buildConfiguration = "Debug"></LaunchAction>',
+      '   <ProfileAction buildConfiguration = "Debug"></ProfileAction>',
+      '   <AnalyzeAction buildConfiguration = "Debug"></AnalyzeAction>',
+      '   <ArchiveAction buildConfiguration = "Debug" revealArchiveInOrganizer = "YES"></ArchiveAction>',
+      "</Scheme>",
+      "",
+    ].join("\n");
+    await writeFile(join(stubSchemesDir, "Stub.xcscheme"), stubScheme, "utf8");
+
     onOutput?.(`>>> [provisioning] Refreshing 7-day profile for ${bundleId}\n`);
     const stubBuild = await runCommand(
       "xcodebuild",
       [
         "-project",
         stubProjDir,
-        "-target",
+        "-scheme",
         "Stub",
         "-configuration",
         "Debug",
